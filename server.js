@@ -130,12 +130,15 @@ app.use('/api/', (req, res, next) => {
 // Routes:
 //   POST   /api/arena/room                    — Create a Private Duel room
 //   POST   /api/arena/room/:code/join         — Join a Private Duel room
-//   GET    /api/arena/room/:code/stream       — SSE stream for a room
-//   POST   /api/arena/room/:code/action       — Submit a word action
+//   GET    /api/arena/room/:code/stream       — SSE stream for a room (max 2 conns)
+//   POST   /api/arena/room/:code/action       — Submit a word action (with SRS bonus)
+//   POST   /api/arena/room/:code/timer/start  — Start/reset 45s PvP turn timer
+//   GET    /api/arena/room/:code/timer/status — Inspect remaining turn clock ms
 //   POST   /api/arena/queue                   — Join Quick Match queue
 //   GET    /api/arena/queue/stream            — SSE waiting stream for Quick Match
 //   POST   /api/arena/queue/leave             — Leave Quick Match queue
 //   GET    /api/arena/leaderboard/pvp         — Fetch PvP Elo rankings
+//   GET    /api/arena/profile/:uid            — Fetch PvP player profile & match history
 //   POST   /api/arena/match/end               — Persist final Elo after match
 
 // ── In-Memory PvP State (server lifecycle) ──────────────────────────────────
@@ -152,9 +155,188 @@ const arenaQueueStreams = new Map();
 /** Map<string, number> — ms timestamp of last word submission per `${code}:${uid}` */
 const pvpRateMap        = new Map();
 
-const ELO_RANGE   = 200;   // Max Elo gap for Quick Match auto-pairing
-const HB_INTERVAL = 25000; // Heartbeat interval ms
-const ROOM_TTL    = 5 * 60 * 1000; // 5 minutes room expiry
+/** Map<string, number> — SRS due-card bonus claim count per `${code}:${uid}` */
+const pvpSrsClaims      = new Map();
+
+const ELO_RANGE               = 200;          // Max Elo gap for Quick Match auto-pairing
+const HB_INTERVAL             = 25000;        // Heartbeat interval ms
+const ROOM_TTL                = 5 * 60 * 1000;  // 5 minutes waiting room expiry
+const ROOM_STALE_MS           = 30 * 60 * 1000; // 30 minutes stale room GC cutoff
+const MAX_SSE_PER_ROOM        = 2;            // Host + Guest only
+const TURN_DURATION_MS        = 45_000;       // 45-second per-turn clock
+const TURN_TIMEOUT_PENALTY_HP = 5;            // 5 HP fumble penalty on turn expiry
+const SRS_BONUS_MULTIPLIER    = 1.35;         // Matches vs-AI Arsenal bonus multiplier
+const MAX_SRS_CLAIMS_PER_MATCH = 20;          // Anti-cheat cap per player per match
+
+/** Maps numeric Elo rating to tier name (mirrors modules/arena/elo.js). */
+function _getArenaTier(elo) {
+  const r = Math.max(0, Number(elo) || 0);
+  if (r >= 2000) return 'Grandmaster';
+  if (r >= 1800) return 'Diamond';
+  if (r >= 1600) return 'Platinum';
+  if (r >= 1400) return 'Gold';
+  if (r >= 1200) return 'Silver';
+  return 'Bronze';
+}
+
+/** Creates a normalized in-memory room state object. */
+function _createArenaRoomObj({
+  code,
+  hostUid,
+  hostName,
+  hostElo = 1200,
+  guestUid = null,
+  guestName = null,
+  guestElo = 1200,
+  status = 'waiting',
+}) {
+  const now = Date.now();
+  return {
+    code,
+    hostUid,
+    hostName,
+    hostElo,
+    guestUid,
+    guestName,
+    guestElo,
+    status,
+    players: new Map(), // uid → SSE res object
+    chain: [],
+    gameState: { hostHp: 100, guestHp: 100, tension: 0.5, hostPullKg: 0, guestPullKg: 0, turnCount: 0 },
+    createdAt: now,
+    lastActivityAt: now,
+    hbInterval: null,
+    turnTimer: null,
+    turnStartedAt: null,
+    turnActive: false,
+    activeTurnUid: hostUid,
+  };
+}
+
+/** Clears per-room rate limit and SRS claim entries from memory. */
+function _clearArenaRateState(roomCode) {
+  const prefix = `${String(roomCode || '').toUpperCase().trim()}:`;
+  for (const key of pvpRateMap.keys()) {
+    if (key.startsWith(prefix)) pvpRateMap.delete(key);
+  }
+  for (const key of pvpSrsClaims.keys()) {
+    if (key.startsWith(prefix)) pvpSrsClaims.delete(key);
+  }
+}
+
+/** Clears all heartbeat and turn timer intervals on a room. */
+function _clearRoomTimers(room) {
+  if (!room) return;
+  if (room.hbInterval) { clearInterval(room.hbInterval); room.hbInterval = null; }
+  if (room.turnTimer)  { clearInterval(room.turnTimer);  room.turnTimer  = null; }
+  room.turnActive = false;
+}
+
+/** Finalizes a finished room, broadcasts match_end, clears timers & rate maps. */
+function _finishArenaRoom(code, winnerUid) {
+  const room = arenaRooms.get(code);
+  if (!room || room.status === 'finished') return;
+  room.status = 'finished';
+  _broadcastToRoom(code, 'match_end', {
+    winner: winnerUid,
+    hostUid:  room.hostUid,
+    guestUid: room.guestUid,
+    hostHp:   room.gameState.hostHp,
+    guestHp:  room.gameState.guestHp,
+    tension:  room.gameState.tension,
+    hostPullKg:  room.gameState.hostPullKg,
+    guestPullKg: room.gameState.guestPullKg,
+    chain:    room.chain,
+  });
+  _clearRoomTimers(room);
+  _clearArenaRateState(code);
+  const cleanupTimer = setTimeout(() => arenaRooms.delete(code), 60_000);
+  if (cleanupTimer.unref) cleanupTimer.unref();
+}
+
+/** Starts or resets the 45-second per-turn clock on a room and broadcasts SSE ticks. */
+function _startRoomTurnTimer(room, activeUid) {
+  if (!room || room.status === 'finished') return;
+  if (room.turnTimer) {
+    clearInterval(room.turnTimer);
+    room.turnTimer = null;
+  }
+  room.turnStartedAt = Date.now();
+  room.turnActive    = true;
+  room.activeTurnUid = activeUid || room.hostUid;
+
+  _broadcastToRoom(room.code, 'timer', {
+    remaining:   TURN_DURATION_MS,
+    secondsLeft: Math.round(TURN_DURATION_MS / 1000),
+    pct:         100,
+    active:      true,
+    activeUid:   room.activeTurnUid,
+  });
+
+  room.turnTimer = setInterval(() => {
+    if (room.status === 'finished') {
+      clearInterval(room.turnTimer);
+      room.turnTimer = null;
+      room.turnActive = false;
+      return;
+    }
+    const elapsed   = Date.now() - room.turnStartedAt;
+    const remaining = Math.max(0, TURN_DURATION_MS - elapsed);
+
+    if (remaining <= 0) {
+      clearInterval(room.turnTimer);
+      room.turnTimer  = null;
+      room.turnActive = false;
+
+      // Apply 5 HP fumble penalty to whichever player let the clock expire
+      const timedOutHost = room.activeTurnUid === room.hostUid;
+      if (timedOutHost) {
+        room.gameState.hostHp = Math.max(0, room.gameState.hostHp - TURN_TIMEOUT_PENALTY_HP);
+      } else {
+        room.gameState.guestHp = Math.max(0, room.gameState.guestHp - TURN_TIMEOUT_PENALTY_HP);
+      }
+      room.lastActivityAt = Date.now();
+
+      _broadcastToRoom(room.code, 'timer', {
+        remaining:    0,
+        secondsLeft:  0,
+        pct:          0,
+        active:       false,
+        expired:      true,
+        penalizedUid: room.activeTurnUid,
+      });
+
+      _broadcastToRoom(room.code, 'game_state', {
+        timerPenalty: true,
+        penalizedUid: room.activeTurnUid,
+        hostHp:       room.gameState.hostHp,
+        guestHp:      room.gameState.guestHp,
+        tension:      room.gameState.tension,
+        hostPullKg:   room.gameState.hostPullKg,
+        guestPullKg:  room.gameState.guestPullKg,
+        chain:        room.chain,
+        turnCount:    room.gameState.turnCount,
+      });
+
+      if (room.gameState.hostHp <= 0 || room.gameState.guestHp <= 0) {
+        const winner = room.gameState.guestHp <= 0 ? room.hostUid : room.guestUid;
+        _finishArenaRoom(room.code, winner);
+      }
+      return;
+    }
+
+    _broadcastToRoom(room.code, 'timer', {
+      remaining,
+      secondsLeft: Math.ceil(remaining / 1000),
+      pct:         Math.round((remaining / TURN_DURATION_MS) * 100),
+      active:      true,
+      activeUid:   room.activeTurnUid,
+    });
+  }, 1000);
+
+  if (room.turnTimer.unref) room.turnTimer.unref();
+}
+
 
 /** Generates a 4-char room code from unambiguous characters. */
 function _genRoomCode() {
@@ -235,28 +417,21 @@ app.post('/api/arena/room', (req, res) => {
   if (!uid) return res.status(400).json({ error: 'uid is required' });
 
   const code = _genRoomCode();
-  arenaRooms.set(code, {
+  arenaRooms.set(code, _createArenaRoomObj({
     code,
     hostUid: uid,
     hostName: displayName,
     hostElo: elo,
-    guestUid: null,
-    guestName: null,
-    guestElo: 1200,
     status: 'waiting',
-    players: new Map(),           // uid → SSE res object
-    chain: [],
-    gameState: { hostHp: 100, guestHp: 100, tension: 0.5, hostPullKg: 0, guestPullKg: 0, turnCount: 0 },
-    createdAt: Date.now(),
-    hbInterval: null,
-  });
+  }));
 
   // Auto-expire room after ROOM_TTL if nobody joins
   const ttlTimer = setTimeout(() => {
     const r = arenaRooms.get(code);
     if (r && r.status === 'waiting') {
       _broadcastToRoom(code, 'error', { reason: 'Room expired.' });
-      if (r.hbInterval) clearInterval(r.hbInterval);
+      _clearRoomTimers(r);
+      _clearArenaRateState(code);
       arenaRooms.delete(code);
     }
   }, ROOM_TTL);
@@ -283,6 +458,7 @@ app.post('/api/arena/room/:code/join', (req, res) => {
   room.guestName = displayName;
   room.guestElo  = elo;
   room.status    = 'ready';
+  room.lastActivityAt = Date.now();
 
   res.json({
     success: true,
@@ -317,6 +493,7 @@ app.get('/api/arena/room/:code/stream', (req, res) => {
 
   // Register this connection
   room.players.set(uid, res);
+  room.lastActivityAt = Date.now();
 
   const role = uid === room.hostUid ? 'host' : 'guest';
   _sendToPlayer(res, 'room_joined', {
@@ -353,21 +530,55 @@ app.get('/api/arena/room/:code/stream', (req, res) => {
     if (room.hbInterval.unref) room.hbInterval.unref();
   }
 
-  // On client disconnect — clean up
+  // On client disconnect — clean up timers cleanly
   req.on('close', () => {
     room.players.delete(uid);
     if (room.players.size === 0) {
-      clearInterval(room.hbInterval);
-      room.hbInterval = null;
-      if (room.status === 'finished') arenaRooms.delete(code);
+      _clearRoomTimers(room);
+      if (room.status === 'finished') {
+        _clearArenaRateState(code);
+        arenaRooms.delete(code);
+      }
     }
+  });
+});
+
+// ── POST /api/arena/room/:code/timer/start — Start/reset 45s turn timer ─────
+app.post('/api/arena/room/:code/timer/start', (req, res) => {
+  const code = (req.params.code || '').toUpperCase().trim();
+  const room = arenaRooms.get(code);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+  if (room.status === 'finished') {
+    return res.status(409).json({ error: 'Match has already ended.' });
+  }
+  const activeUid = req.body?.activeUid || room.activeTurnUid || room.hostUid;
+  room.lastActivityAt = Date.now();
+  _startRoomTurnTimer(room, activeUid);
+  res.json({ success: true, durationMs: TURN_DURATION_MS, active: true });
+});
+
+// ── GET /api/arena/room/:code/timer/status — Remaining turn clock ms ────────
+app.get('/api/arena/room/:code/timer/status', (req, res) => {
+  const code = (req.params.code || '').toUpperCase().trim();
+  const room = arenaRooms.get(code);
+  if (!room) return res.status(404).json({ error: 'Room not found.' });
+
+  let remaining = 0;
+  if (room.turnActive && room.turnStartedAt) {
+    remaining = Math.max(0, TURN_DURATION_MS - (Date.now() - room.turnStartedAt));
+  }
+  res.json({
+    remaining,
+    secondsLeft: Math.ceil(remaining / 1000),
+    active: Boolean(room.turnActive && remaining > 0),
+    durationMs: TURN_DURATION_MS,
   });
 });
 
 // ── POST /api/arena/room/:code/action — Submit a word ───────────────────────
 app.post('/api/arena/room/:code/action', (req, res) => {
   const code = (req.params.code || '').toUpperCase().trim();
-  const { word, uid, weight = 0 } = req.body || {};
+  const { word, uid, weight = 0, isSRSdue = false } = req.body || {};
 
   const room = arenaRooms.get(code);
   if (!room) return res.status(404).json({ error: 'Room not found.' });
@@ -394,11 +605,12 @@ app.post('/api/arena/room/:code/action', (req, res) => {
 
   room.chain.push(validation.word);
   room.gameState.turnCount++;
+  room.lastActivityAt = now;
 
-  // Calculate HP damage & Iron Chain tension pull
-  const damage = Math.min(30, Math.max(8, validation.word.length * 2));
-  const boundedWeight = Math.min(600, Math.max(10, Number(weight) || (validation.word.length * 15)));
-  const tensionShift  = Math.min(0.18, Math.max(0.04, damage / 100));
+  // Calculate HP damage & Iron Chain tension pull (with 1.35x SRS due-card bonus)
+  let damage = Math.min(30, Math.max(8, validation.word.length * 2));
+  let boundedWeight = Math.min(600, Math.max(10, Number(weight) || (validation.word.length * 15)));
+  const tensionShift = Math.min(0.18, Math.max(0.04, damage / 100));
 
   const isHost = uid === room.hostUid;
   if (isHost) {
@@ -432,23 +644,12 @@ app.post('/api/arena/room/:code/action', (req, res) => {
   const hostWonByChain  = room.gameState.tension <= 0.05;
   const guestWonByChain = room.gameState.tension >= 0.95;
   if (room.gameState.hostHp <= 0 || room.gameState.guestHp <= 0 || hostWonByChain || guestWonByChain) {
-    room.status = 'finished';
     const winner = (room.gameState.guestHp <= 0 || hostWonByChain) ? room.hostUid : room.guestUid;
-    _broadcastToRoom(code, 'match_end', {
-      winner,
-      hostUid:  room.hostUid,
-      guestUid: room.guestUid,
-      hostHp:   room.gameState.hostHp,
-      guestHp:  room.gameState.guestHp,
-      tension:  room.gameState.tension,
-      hostPullKg:  room.gameState.hostPullKg,
-      guestPullKg: room.gameState.guestPullKg,
-      chain:    room.chain,
-    });
-    clearInterval(room.hbInterval);
-    room.hbInterval = null;
-    const cleanupTimer = setTimeout(() => arenaRooms.delete(code), 60_000);
-    if (cleanupTimer.unref) cleanupTimer.unref();
+    _finishArenaRoom(code, winner);
+  } else if (room.players.size > 0 || room.turnActive) {
+    // Reset the 45s clock for the opponent's next turn
+    const nextUid = isHost ? (room.guestUid || room.hostUid) : room.hostUid;
+    _startRoomTurnTimer(room, nextUid);
   }
 
   res.json({ success: true, word: validation.word, nextStartLetter });
@@ -505,7 +706,7 @@ app.post('/api/arena/queue', (req, res) => {
         const guestPlayer = a.uid === uid ? a : b;
 
         const code = _genRoomCode();
-        arenaRooms.set(code, {
+        arenaRooms.set(code, _createArenaRoomObj({
           code,
           hostUid: hostPlayer.uid,
           hostName: hostPlayer.displayName,
@@ -514,12 +715,7 @@ app.post('/api/arena/queue', (req, res) => {
           guestName: guestPlayer.displayName,
           guestElo: guestPlayer.elo,
           status: 'ready',
-          players: new Map(),
-          chain: [],
-          gameState: { hostHp: 100, guestHp: 100, tension: 0.5, hostPullKg: 0, guestPullKg: 0, turnCount: 0 },
-          createdAt: Date.now(),
-          hbInterval: null,
-        });
+        }));
 
         // Push match_found over SSE to the waiting player if connected
         const waitingStream = arenaQueueStreams.get(hostPlayer.uid);
@@ -583,7 +779,7 @@ app.get('/api/arena/leaderboard/pvp', async (req, res) => {
 
 // ── POST /api/arena/match/end — Persist Elo after match ─────────────────────
 app.post('/api/arena/match/end', async (req, res) => {
-  const { winnerUid, loserUid, winnerEloNew, loserEloNew,
+  const { roomCode, winnerUid, loserUid, winnerEloNew, loserEloNew,
           winnerDelta, loserDelta, winnerDisplayName, loserDisplayName } = req.body || {};
 
   if (!winnerUid || !loserUid) {
