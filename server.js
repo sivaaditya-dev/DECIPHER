@@ -603,6 +603,16 @@ app.post('/api/arena/room/:code/action', (req, res) => {
     return res.status(422).json({ error: validation.reason });
   }
 
+  // SRS due-card abuse guard: max 20 bonus claims per player per match
+  const srsActive = Boolean(isSRSdue);
+  if (srsActive) {
+    const claims = pvpSrsClaims.get(rateKey) || 0;
+    if (claims >= MAX_SRS_CLAIMS_PER_MATCH) {
+      return res.status(422).json({ error: `SRS bonus limit reached (max ${MAX_SRS_CLAIMS_PER_MATCH} per match).` });
+    }
+    pvpSrsClaims.set(rateKey, claims + 1);
+  }
+
   room.chain.push(validation.word);
   room.gameState.turnCount++;
   room.lastActivityAt = now;
@@ -610,6 +620,10 @@ app.post('/api/arena/room/:code/action', (req, res) => {
   // Calculate HP damage & Iron Chain tension pull (with 1.35x SRS due-card bonus)
   let damage = Math.min(30, Math.max(8, validation.word.length * 2));
   let boundedWeight = Math.min(600, Math.max(10, Number(weight) || (validation.word.length * 15)));
+  if (srsActive) {
+    damage = Math.min(40, Math.round(damage * SRS_BONUS_MULTIPLIER));
+    boundedWeight = Math.min(800, Math.round(boundedWeight * SRS_BONUS_MULTIPLIER));
+  }
   const tensionShift = Math.min(0.18, Math.max(0.04, damage / 100));
 
   const isHost = uid === room.hostUid;
@@ -630,6 +644,7 @@ app.post('/api/arena/room/:code/action', (req, res) => {
     lastWord: validation.word,
     lastUid:  uid,
     lastWeight: boundedWeight,
+    isSRSdue: srsActive,
     nextStartLetter,
     hostHp:   room.gameState.hostHp,
     guestHp:  room.gameState.guestHp,
@@ -652,7 +667,7 @@ app.post('/api/arena/room/:code/action', (req, res) => {
     _startRoomTurnTimer(room, nextUid);
   }
 
-  res.json({ success: true, word: validation.word, nextStartLetter });
+  res.json({ success: true, word: validation.word, nextStartLetter, isSRSdue: srsActive });
 });
 
 // ── GET /api/arena/queue/stream — SSE stream for queued Quick Match player ──
