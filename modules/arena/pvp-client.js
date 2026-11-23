@@ -78,28 +78,54 @@ export class PvPClient {
   /**
    * Submits a word action to the server for the current room.
    *
-   * @param {string} word     - The word the player is submitting
-   * @param {number} [weight] - Optional lexical pull weight from evaluateWord()
+   * @param {string}  word       - The word the player is submitting
+   * @param {number}  [weight]   - Optional lexical pull weight from evaluateWord()
+   * @param {boolean} [isSRSdue] - Whether this word is a due SRS card (grants bonus damage)
    * @returns {Promise<{ok: boolean, nextStartLetter?: string, reason?: string}>}
    */
-  async sendAction(word, weight = 0) {
+  async sendAction(word, weight = 0, isSRSdue = false) {
     if (!this._roomCode) return { ok: false, reason: 'Not in a room' };
     try {
+      const payload = {
+        word:   String(word || '').trim().toLowerCase(),
+        uid:    this._uid,
+        weight: Number(weight) || 0,
+      };
+      if (isSRSdue) payload.isSRSdue = true;
+
       const res = await fetch(`${SSE_BASE}/${this._roomCode}/action`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          word: String(word || '').trim().toLowerCase(),
-          uid: this._uid,
-          weight: Number(weight) || 0,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       return {
         ok: res.ok,
         nextStartLetter: data.nextStartLetter || null,
+        isSRSdue: Boolean(data.isSRSdue),
         reason: data.error || null,
       };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  /**
+   * Triggers or restarts the server-authoritative 45-second turn timer
+   * for the current room.
+   *
+   * @returns {Promise<{ok: boolean, durationMs?: number, reason?: string}>}
+   */
+  async startTurnTimer() {
+    if (!this._roomCode) return { ok: false, reason: 'Not in a room' };
+    try {
+      const res = await fetch(`${SSE_BASE}/${this._roomCode}/timer/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uid: this._uid }),
+      });
+      const data = await res.json();
+      return { ok: res.ok, durationMs: data.durationMs, reason: data.error || null };
     } catch (err) {
       return { ok: false, reason: err.message };
     }
@@ -303,7 +329,7 @@ export class PvPClient {
     };
 
     // Bind all named SSE events
-    const namedEvents = ['room_joined', 'opponent_joined', 'game_state', 'match_end', 'heartbeat', 'error'];
+    const namedEvents = ['room_joined', 'opponent_joined', 'game_state', 'timer', 'match_end', 'heartbeat', 'error'];
     namedEvents.forEach(evtName => {
       this._source.addEventListener(evtName, (e) => {
         if (evtName === 'heartbeat') this._resetHeartbeatTimer();
