@@ -296,6 +296,8 @@ function _showPvPError(rootEl, message) {
  * @property {number}  oppHp            - Opponent HP (0–100)
  * @property {string}  connectionStatus - 'connected' | 'reconnecting' | 'disconnected'
  * @property {number}  [eloChange]      - Provisional Elo delta (shown mid-match)
+ * @property {number}  [timerSeconds]   - Remaining seconds on active turn clock (0–45)
+ * @property {number}  [timerPct]       - Remaining turn time percentage (0–100)
  */
 
 let _pvpHudEl = null;
@@ -328,6 +330,13 @@ export function renderPvPHUD(rootEl, state) {
     disconnected: '🔴 Disconnected',
   }[state.connectionStatus] || '🟢 Live';
 
+  const hasTimer  = typeof state.timerSeconds === 'number';
+  const timerSecs = hasTimer ? Math.max(0, Math.round(state.timerSeconds)) : 45;
+  const timerPct  = typeof state.timerPct === 'number'
+    ? Math.max(0, Math.min(100, Math.round(state.timerPct)))
+    : Math.round((timerSecs / 45) * 100);
+  const timerCritClass = timerSecs <= 10 ? ' pvp-timer-critical' : '';
+
   _pvpHudEl.innerHTML = `
     <div class="pvp-opponent-panel">
       <span class="pvp-opp-name">👤 ${state.opponentName || 'Opponent'}</span>
@@ -336,10 +345,19 @@ export function renderPvPHUD(rootEl, state) {
       </div>
       <span class="pvp-hp-label">${Math.max(0, state.oppHp || 0)} HP</span>
     </div>
-    <div class="pvp-connection-pill ${statusClass}">${statusLabel}</div>
-    ${state.eloChange != null
-      ? `<div class="pvp-elo-preview">${state.eloChange >= 0 ? '+' : ''}${state.eloChange} Elo</div>`
-      : ''}`;
+    <div class="pvp-hud-meta-row">
+      <div class="pvp-connection-pill ${statusClass}">${statusLabel}</div>
+      ${state.eloChange != null
+        ? `<div class="pvp-elo-preview">${state.eloChange >= 0 ? '+' : ''}${state.eloChange} Elo</div>`
+        : ''}
+    </div>
+    ${hasTimer ? `
+      <div class="pvp-timer-bar-wrap${timerCritClass}" role="timer"
+           aria-label="Turn time remaining: ${timerSecs} seconds"
+           style="--timer-pct:${timerPct}%">
+        <div class="pvp-timer-bar" style="width:${timerPct}%"></div>
+        <span class="pvp-timer-label">⏱️ ${timerSecs}s</span>
+      </div>` : ''}`;
 }
 
 /**
