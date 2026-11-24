@@ -354,6 +354,15 @@ function _renderProfile(container, user, profile, stats) {
       </div>
     </div>
 
+    <!-- ── Coliseum PvP Stats ─────────────────────────── -->
+    <div class="pf-section">
+      <div class="pf-section-header">
+        <h3 class="pf-section-title">⚔️ Coliseum PvP Stats</h3>
+        <span class="pf-section-sub">Elo rating, tier &amp; recent duels</span>
+      </div>
+      <div id="pfArenaStats"></div>
+    </div>
+
     <!-- ── Galaxy Word Map ────────────────────────────── -->
     <div class="pf-section">
       <div class="pf-section-header">
@@ -409,6 +418,14 @@ function _renderProfile(container, user, profile, stats) {
 
   // Voice selector
   _initVoiceSelector(profile.voiceId);
+
+  // Coliseum PvP Stats
+  const arenaStatsEl = document.getElementById('pfArenaStats');
+  if (arenaStatsEl && user?.uid) {
+    import('./arena/profile-ui.js')
+      .then(m => m.renderProfilePage(user.uid, arenaStatsEl))
+      .catch(() => {});
+  }
 
   // Galaxy Word Map (delayed to ensure container is in DOM)
   requestAnimationFrame(() => {
