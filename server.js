@@ -792,6 +792,67 @@ app.get('/api/arena/leaderboard/pvp', async (req, res) => {
   }
 });
 
+// ── GET /api/arena/profile/:uid — Player Elo profile & recent match history ─
+app.get('/api/arena/profile/:uid', async (req, res) => {
+  const uid = String(req.params.uid || '').trim();
+  if (!uid) return res.status(400).json({ error: 'uid is required.' });
+
+  const mockProfile = {
+    uid,
+    displayName: 'Duelist',
+    elo: 1200,
+    tier: _getArenaTier(1200),
+    wins: 0,
+    losses: 0,
+    draws: 0,
+    recentMatches: [],
+    mock: true,
+  };
+
+  if (!db) return res.json(mockProfile);
+
+  try {
+    const doc = await db.collection('pvp_ratings').doc(uid).get();
+    const d   = doc.exists ? doc.data() : {};
+    const elo = Number(d.elo) || 1200;
+
+    let recentMatches = [];
+    try {
+      const mSnap = await db.collection('pvp_matches')
+        .where('participants', 'array-contains', uid)
+        .orderBy('createdAt', 'desc')
+        .limit(10)
+        .get();
+      recentMatches = mSnap.docs.map(m => {
+        const md = m.data();
+        const isWinner = md.winnerUid === uid;
+        return {
+          result:       isWinner ? 'win' : 'loss',
+          opponentName: isWinner ? (md.loserDisplayName || 'Opponent') : (md.winnerDisplayName || 'Opponent'),
+          eloDelta:     isWinner ? (md.winnerDelta || 0) : (md.loserDelta || 0),
+          date:         md.date || null,
+        };
+      });
+    } catch (_) {
+      recentMatches = [];
+    }
+
+    res.json({
+      uid,
+      displayName: d.displayName || 'Duelist',
+      elo,
+      tier: _getArenaTier(elo),
+      wins: Number(d.wins) || 0,
+      losses: Number(d.losses) || 0,
+      draws: Number(d.draws) || 0,
+      recentMatches,
+    });
+  } catch (err) {
+    console.error('[Arena] Profile fetch error:', err.message);
+    res.json(mockProfile);
+  }
+});
+
 // ── POST /api/arena/match/end — Persist Elo after match ─────────────────────
 app.post('/api/arena/match/end', async (req, res) => {
   const { roomCode, winnerUid, loserUid, winnerEloNew, loserEloNew,
@@ -840,6 +901,19 @@ app.post('/api/arena/match/end', async (req, res) => {
       losses: admin.firestore.FieldValue.increment(1),
       lastMatchAt: admin.firestore.FieldValue.serverTimestamp(),
     }, { merge: true });
+
+    const matchRef = db.collection('pvp_matches').doc();
+    batch.set(matchRef, {
+      winnerUid: String(winnerUid),
+      loserUid:  String(loserUid),
+      winnerDisplayName: cleanWinnerName,
+      loserDisplayName:  cleanLoserName,
+      winnerDelta: Number(winnerDelta) || 0,
+      loserDelta:  Number(loserDelta)  || 0,
+      participants: [String(winnerUid), String(loserUid)],
+      date: new Date().toISOString(),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
 
     await batch.commit();
 
