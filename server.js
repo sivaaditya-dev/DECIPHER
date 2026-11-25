@@ -337,6 +337,19 @@ function _startRoomTurnTimer(room, activeUid) {
   if (room.turnTimer.unref) room.turnTimer.unref();
 }
 
+// Periodic server-side stale room GC (every 5 minutes, unreffed)
+const arenaGcInterval = setInterval(() => {
+  const cutoff = Date.now() - ROOM_STALE_MS;
+  for (const [code, room] of arenaRooms) {
+    const lastActive = room.lastActivityAt || room.createdAt;
+    if (room.status !== 'active' && lastActive < cutoff) {
+      _clearRoomTimers(room);
+      _clearArenaRateState(code);
+      arenaRooms.delete(code);
+    }
+  }
+}, 5 * 60 * 1000);
+if (arenaGcInterval.unref) arenaGcInterval.unref();
 
 /** Generates a 4-char room code from unambiguous characters. */
 function _genRoomCode() {
@@ -480,6 +493,11 @@ app.get('/api/arena/room/:code/stream', (req, res) => {
   if (!room) {
     res.status(404).set('Content-Type', 'text/event-stream').end('event: error\ndata: {"reason":"Room not found"}\n\n');
     return;
+  }
+
+  // Performance & abuse guard: max 2 SSE player streams per room
+  if (!room.players.has(uid) && room.players.size >= MAX_SSE_PER_ROOM) {
+    return res.status(429).json({ error: 'Too many connections in this room (max 2 players).' });
   }
 
   // SSE headers
@@ -857,6 +875,8 @@ app.get('/api/arena/profile/:uid', async (req, res) => {
 app.post('/api/arena/match/end', async (req, res) => {
   const { roomCode, winnerUid, loserUid, winnerEloNew, loserEloNew,
           winnerDelta, loserDelta, winnerDisplayName, loserDisplayName } = req.body || {};
+
+  if (roomCode) _clearArenaRateState(roomCode);
 
   if (!winnerUid || !loserUid) {
     return res.status(400).json({ error: 'winnerUid and loserUid are required.' });
