@@ -21,13 +21,18 @@
  *   dequeueMatch()               → {playerA, playerB} | null
  *   removeFromQueue(uid)         → boolean
  *   getQueueLength()             → number
+ *   startRoomGC(intervalMs)     → clearInterval handle
+ *   stopRoomGC(handle)          → void
+ *   getRoomCount()               → number
  *   ROOM_EXPIRY_MS               → 300000 (5 minutes)
+ *   ROOM_STALE_AFTER_MS          → 1800000 (30 minutes)
  *   ELO_MATCH_RANGE              → 200
  */
 
-export const ROOM_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
-export const ELO_MATCH_RANGE = 200;
-export const ROOM_CODE_LENGTH = 4;
+export const ROOM_EXPIRY_MS    = 5 * 60 * 1000;   // 5 minutes (waiting room auto-expire)
+export const ROOM_STALE_AFTER_MS = 30 * 60 * 1000; // 30 minutes (GC threshold for active rooms)
+export const ELO_MATCH_RANGE   = 200;
+export const ROOM_CODE_LENGTH  = 4;
 
 // ── Code Generation ───────────────────────────────────────────────────────────
 
@@ -249,4 +254,48 @@ export function removeFromQueue(uid) {
  */
 export function getQueueLength() {
   return matchQueue.size;
+}
+
+// ── Room GC (Garbage Collection) ──────────────────────────────────────────────
+
+/**
+ * Returns the total number of rooms currently in the store (for monitoring).
+ * @returns {number}
+ */
+export function getRoomCount() {
+  return rooms.size;
+}
+
+/**
+ * Starts a periodic garbage-collection sweep that removes stale rooms.
+ * A room is considered stale when it has been in the `rooms` Map for longer
+ * than ROOM_STALE_AFTER_MS (30 min) and its status is NOT 'active'.
+ * Active rooms are assumed to have live SSE streams managed by the server.
+ *
+ * @param {number} [intervalMs=300_000] - How often to sweep (default 5 min)
+ * @returns {ReturnType<setInterval>} Handle — pass to stopRoomGC() to cancel
+ */
+export function startRoomGC(intervalMs = 300_000) {
+  const handle = setInterval(() => {
+    const cutoff = Date.now() - ROOM_STALE_AFTER_MS;
+    for (const [code, room] of rooms) {
+      if (room.status !== 'active' && room.createdAt < cutoff) {
+        rooms.delete(code);
+      }
+    }
+  }, intervalMs);
+
+  // Unref in Node.js so GC timer doesn't prevent clean process exit
+  if (handle?.unref) handle.unref();
+  return handle;
+}
+
+/**
+ * Stops a GC sweep interval previously returned by startRoomGC().
+ * Safe to call with a null/undefined handle.
+ *
+ * @param {ReturnType<setInterval>|null} handle
+ */
+export function stopRoomGC(handle) {
+  if (handle != null) clearInterval(handle);
 }
