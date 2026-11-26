@@ -6410,3 +6410,99 @@ textarea:focus-visible,
   font-size: 0.85rem;
   padding: 1rem;
 }
+
+/* ── Mobile Responsiveness (Coliseum & Profile) ──────────── */
+@media (max-width: 768px) {
+  .coliseum-lobby {
+    padding: 0.75rem 0.5rem;
+  }
+
+  .coliseum-mode-tabs {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .coliseum-mode-tab {
+    flex: 1 1 42%;
+    min-height: 44px;
+    font-size: 0.72rem;
+    padding: 0.5rem 0.6rem;
+  }
+
+  .pvp-mode-cards {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pvp-mode-card {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .pvp-lobby-header {
+    padding-top: 2.2rem;
+  }
+
+  .pvp-back-btn {
+    top: 0;
+    transform: none;
+    min-height: 36px;
+  }
+
+  .arena-btn,
+  .pvp-action-btn,
+  .pvp-cancel-btn {
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .arena-header {
+    flex-direction: column;
+    gap: 0.5rem;
+    text-align: center;
+  }
+
+  .pvp-hud-overlay {
+    position: static;
+    align-items: stretch;
+    margin-bottom: 0.75rem;
+    width: 100%;
+  }
+
+  .pvp-opponent-panel {
+    justify-content: space-between;
+  }
+
+  .pvp-timer-bar-wrap {
+    width: 100%;
+  }
+
+  .arena-input-row {
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+
+  .arena-input {
+    width: 100%;
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  .lb-record {
+    display: none;
+  }
+
+  .lb-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .profile-record {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .profile-match-row {
+    flex-wrap: wrap;
+  }
+}
