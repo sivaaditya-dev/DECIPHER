@@ -64,6 +64,9 @@ The server broadcasts the following **named SSE events** to all players in a roo
    * - ``heartbeat``
      - ``{ ts }``
      - Sent every 25 s to keep the SSE connection alive.
+   * - ``timer``
+     - ``{ remaining, secondsLeft, pct, active, expired }``
+     - Broadcast each second during an active 45-second PvP turn and upon expiry.
    * - ``error``
      - ``{ reason }``
      - Sent on room expiry or server-side error.
@@ -107,9 +110,18 @@ REST Endpoints
      - ``/api/arena/leaderboard/pvp``
      - Fetch top 50 PvP Elo rankings from Firestore.
    * - POST
+     - ``/api/arena/room/:code/timer/start``
+     - Start or reset the 45-second per-turn timer on the room.
+   * - GET
+     - ``/api/arena/room/:code/timer/status``
+     - Return live remaining milliseconds and active flag for the room turn timer.
+   * - GET
+     - ``/api/arena/profile/:uid``
+     - Fetch PvP Elo rating, tier, W/L record, and last 10 matches for a player UID.
+   * - POST
      - ``/api/arena/match/end``
-     - Persist final Elo ratings after a match. Body includes winner/loser UIDs
-       and new Elo values computed on the client.
+     - Persist final Elo ratings and match history after a match. Body includes
+       optional ``roomCode`` for rate-limit cleanup plus winner/loser UIDs and deltas.
 
 ---
 
@@ -281,4 +293,45 @@ Collection: ``pvp_ratings``
 
 Writes use a **batch commit** (winner + loser in one atomic operation) via
 ``POST /api/arena/match/end`` to ensure the leaderboard always reflects
-consistent paired outcomes.
+consistent paired outcomes, alongside a ``pvp_matches`` summary document
+for match history queries.
+
+---
+
+Turn Timer (``modules/arena/pvp-timer.js``)
+-------------------------------------------
+
+Each PvP turn uses a **45-second** countdown timer synchronized between client
+(``createTurnTimer``) and server (``_startRoomTurnTimer``):
+
+* On match start, both clients begin counting down from 45 s while receiving
+  authoritative 1 s ``timer`` SSE ticks from the server.
+* When a valid word is submitted via ``POST /api/arena/room/:code/action``,
+  the server resets the 45 s timer for the opponent's turn.
+* If the timer reaches zero before a valid word is played, a **5 HP fumble
+  penalty** is applied to the timed-out player and broadcast via ``game_state``;
+  the input temporarily locks and resets once the chain continues.
+
+---
+
+SRS Arsenal in PvP
+------------------
+
+Words matching due Spaced Repetition cards in the player's SM-2 deck flag
+``isSRSdue: true`` in ``PvPClient.sendAction()``:
+
+* Server-side action scoring applies a **1.35× damage & pull weight multiplier**
+  (capped safely within anti-cheat bounds).
+* ``MAX_SRS_CLAIMS_PER_MATCH = 20`` prevents fraudulent claiming on every word.
+
+---
+
+Performance & Hardening (Week 3)
+--------------------------------
+
+* **Stale Room GC**: ``startRoomGC()`` sweeps every 5 minutes and evicts
+  non-active rooms older than 30 minutes (``ROOM_STALE_AFTER_MS``).
+* **Rate Map Cleanup**: ``_clearArenaRateState(roomCode)`` removes per-room
+  timestamps and SRS claim counters immediately upon ``match_end``.
+* **SSE Connection Guard**: ``GET /api/arena/room/:code/stream`` caps
+  concurrent streams at 2 distinct player UIDs per room (``429 Too Many Connections``).
