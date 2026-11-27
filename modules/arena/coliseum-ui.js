@@ -19,11 +19,14 @@ import { ArenaAudioEngine } from './audio-sfx.js';
 import { showVictoryModal, showDefeatModal } from './trophy-modal.js';
 import { renderPvPLobby, renderPvPHUD, teardownPvPHUD, disconnectActivePvP } from './pvp-ui.js';
 import { renderLeaderboard } from './leaderboard-ui.js';
+import { renderProfilePage } from './profile-ui.js';
+import { createTurnTimer, TURN_DURATION_MS } from './pvp-timer.js';
 import { calculateElo, getTier, DEFAULT_ELO } from './elo.js';
 
 // ── State ──────────────────────────────────────────────────────────────────
 let engine        = null;
 let botController = null;
+let pvpTurnTimer  = null;
 let audioEngine   = new ArenaAudioEngine();
 let selectedBotId = null;
 let currentUser   = null;
@@ -77,6 +80,8 @@ async function loadDueCards() {
 // ── Lobby Rendering ────────────────────────────────────────────────────────
 
 function renderLobby() {
+  pvpTurnTimer?.stop();
+  pvpTurnTimer = null;
   teardownPvPHUD();
   disconnectActivePvP();
   const root = document.getElementById('coliseumRoot');
@@ -98,6 +103,8 @@ function renderLobby() {
                 role="tab" aria-selected="false">🌐 vs Player</button>
         <button class="coliseum-mode-tab" id="tabLeaderboard"
                 role="tab" aria-selected="false">🏆 Leaderboard</button>
+        <button class="coliseum-mode-tab" id="tabArenaProfile"
+                role="tab" aria-selected="false">🎖️ My Stats</button>
       </div>
 
       <div id="coliseumAiSection">
@@ -137,11 +144,12 @@ function renderLobby() {
   const tabVsAI     = root.querySelector('#tabVsAI');
   const tabVsPlayer = root.querySelector('#tabVsPlayer');
   const tabLB       = root.querySelector('#tabLeaderboard');
+  const tabProfile  = root.querySelector('#tabArenaProfile');
   const aiSection   = root.querySelector('#coliseumAiSection');
   const subView     = root.querySelector('#coliseumSubView');
 
   function _activateTab(activeTab) {
-    [tabVsAI, tabVsPlayer, tabLB].forEach(t => {
+    [tabVsAI, tabVsPlayer, tabLB, tabProfile].forEach(t => {
       if (t) { t.classList.remove('coliseum-tab-active'); t.setAttribute('aria-selected', 'false'); }
     });
     activeTab.classList.add('coliseum-tab-active');
@@ -176,6 +184,16 @@ function renderLobby() {
       renderLeaderboard(subView, currentUser);
     }
   });
+
+  tabProfile?.addEventListener('click', () => {
+    _activateTab(tabProfile);
+    disconnectActivePvP();
+    if (aiSection) aiSection.style.display = 'none';
+    if (subView) {
+      subView.classList.remove('hidden');
+      renderProfilePage(currentUser?.uid || 'guest', subView);
+    }
+  });
 }
 
 /**
@@ -197,6 +215,8 @@ function startPvPMatch(session) {
   let connectionStatus = 'connected';
   let myHp = 100;
   let oppHp = 100;
+  let timerSeconds = Math.round(TURN_DURATION_MS / 1000);
+  let timerPct = 100;
 
   root.innerHTML = `
     <div class="arena-hud" id="arenaHud">
@@ -206,7 +226,8 @@ function startPvPMatch(session) {
           <div class="arena-player-label">YOU (${playerElo})</div>
         </div>
         <div class="arena-center-panel">
-          <div class="arena-timer" id="arenaTimer">LIVE · ${roomCode}</div>
+          <div class="arena-timer" id="arenaTimer">0:45</div>
+          <div class="arena-room-chip">ROOM · ${roomCode}</div>
         </div>
         <div class="arena-bot-side">
           <div class="arena-avatar">🌐</div>
@@ -246,7 +267,44 @@ function startPvPMatch(session) {
     </div>`;
 
   const hudEl = document.getElementById('arenaHud');
-  renderPvPHUD(hudEl, { opponentName, myHp, oppHp, connectionStatus });
+  const syncHud = () => renderPvPHUD(hudEl, { opponentName, myHp, oppHp, connectionStatus, timerSeconds, timerPct });
+  syncHud();
+
+  const timerDisplayEl = document.getElementById('arenaTimer');
+  const updateTimerEl = (secs) => {
+    if (!timerDisplayEl) return;
+    const s = Math.max(0, Math.round(secs));
+    timerDisplayEl.textContent = `0:${String(s).padStart(2, '0')}`;
+    timerDisplayEl.classList.toggle('timer-critical', s <= 10);
+  };
+
+  // Client-side turn timer (synced by SSE 'timer' events when server broadcasts)
+  pvpTurnTimer?.stop();
+  pvpTurnTimer = createTurnTimer({ duration: TURN_DURATION_MS, tickInterval: 1000 });
+  pvpTurnTimer.onTick(({ secondsLeft, pct }) => {
+    timerSeconds = secondsLeft;
+    timerPct = Math.round(pct * 100);
+    updateTimerEl(timerSeconds);
+    syncHud();
+  });
+  pvpTurnTimer.onExpire(() => {
+    timerSeconds = 0;
+    timerPct = 0;
+    updateTimerEl(0);
+    const inp = document.getElementById('arenaInput');
+    const btn = document.getElementById('arenaSubmit');
+    const feedback = document.getElementById('arenaFeedback');
+    if (inp) inp.disabled = true;
+    if (btn) btn.disabled = true;
+    if (feedback) {
+      feedback.textContent = '⏱️ Turn time expired! Applying 5 HP fumble penalty...';
+      feedback.classList.add('feedback-filler');
+    }
+    audioEngine.playFillerFreeze();
+    syncHud();
+  });
+  pvpTurnTimer.start();
+  if (isHost) pvpClient.startTurnTimer().catch(() => {});
 
   // Canvas draw loop synced to pvpTension
   canvasEl = document.getElementById('chainCanvas');
@@ -273,7 +331,7 @@ function startPvPMatch(session) {
     audioEngine.resume();
     const evalResult = evaluateWord(word, dueCards);
     submit.disabled = true;
-    const res = await pvpClient.sendAction(word, evalResult.weight);
+    const res = await pvpClient.sendAction(word, evalResult.weight, evalResult.isSRSBonus);
     submit.disabled = false;
     if (!res.ok) {
       if (fb) {
@@ -293,12 +351,33 @@ function startPvPMatch(session) {
 
   pvpClient.on('heartbeat', () => {
     connectionStatus = 'connected';
-    renderPvPHUD(hudEl, { opponentName, myHp, oppHp, connectionStatus });
+    syncHud();
   });
 
   pvpClient.on('reconnecting', () => {
     connectionStatus = 'reconnecting';
-    renderPvPHUD(hudEl, { opponentName, myHp, oppHp, connectionStatus });
+    syncHud();
+  });
+
+  pvpClient.on('timer', (tData) => {
+    const remaining = Number(tData?.remaining) || 0;
+    timerSeconds = Math.ceil(remaining / 1000);
+    timerPct = Math.round((remaining / TURN_DURATION_MS) * 100);
+    updateTimerEl(timerSeconds);
+
+    if (tData?.expired) {
+      if (input) input.disabled = true;
+      if (submit) submit.disabled = true;
+      if (fb) {
+        fb.textContent = '⏱️ Turn expired — 5 HP fumble penalty applied!';
+        fb.classList.add('feedback-filler');
+      }
+      audioEngine.playFillerFreeze();
+    } else if (tData?.active) {
+      if (input) input.disabled = false;
+      if (submit) submit.disabled = false;
+    }
+    syncHud();
   });
 
   pvpClient.on('game_state', (state) => {
@@ -308,6 +387,14 @@ function startPvPMatch(session) {
     myHp  = isHost ? state.hostHp  : state.guestHp;
     oppHp = isHost ? state.guestHp : state.hostHp;
 
+    // Reset turn input & restart turn countdown for the next word
+    if (input) input.disabled = false;
+    if (submit) submit.disabled = false;
+    timerSeconds = Math.round(TURN_DURATION_MS / 1000);
+    timerPct = 100;
+    updateTimerEl(timerSeconds);
+    pvpTurnTimer?.start();
+
     const myKg  = isHost ? (state.hostPullKg || 0)  : (state.guestPullKg || 0);
     const oppKg = isHost ? (state.guestPullKg || 0) : (state.hostPullKg || 0);
     const myEl  = document.getElementById('playerPullKg');
@@ -315,11 +402,11 @@ function startPvPMatch(session) {
     if (myEl)  myEl.textContent  = `${myKg.toLocaleString()} kg`;
     if (oppEl) oppEl.textContent = `${oppKg.toLocaleString()} kg`;
 
-    if (state.lastWord) {
+    if (state.lastWord && !state.timerPenalty) {
       const evalWord = evaluateWord(state.lastWord, dueCards);
       if (state.lastUid === pvpClient.uid) {
         myWords.push(evalWord);
-        if (evalWord.tier === 'C2') { audioEngine.playCriticalHit(); triggerScreenShake(); }
+        if (evalWord.tier === 'C2' || state.isSRSdue) { audioEngine.playCriticalHit(); triggerScreenShake(); }
         else audioEngine.playChainClank();
       } else {
         oppWords.push(evalWord);
@@ -327,19 +414,27 @@ function startPvPMatch(session) {
       }
     }
 
-    if (canvasEl) {
+    if (canvasEl && !state.timerPenalty) {
       emitSparks(30 + (canvasEl.width - 60) * pvpTension, canvasEl.height / 2, 7);
     }
 
-    if (fb && state.nextStartLetter) {
-      fb.classList.remove('feedback-filler');
-      fb.textContent = `Played "${state.lastWord}" — next word must start with "${state.nextStartLetter}"`;
+    if (fb) {
+      if (state.timerPenalty) {
+        fb.textContent = '⏱️ Fumble penalty (-5 HP)! Chain continues — type the next word!';
+        fb.classList.add('feedback-filler');
+      } else if (state.nextStartLetter) {
+        fb.classList.remove('feedback-filler');
+        const srsTag = state.isSRSdue ? ' ⭐ SRS BONUS ×1.35!' : '';
+        fb.textContent = `Played "${state.lastWord}"${srsTag} — next word must start with "${state.nextStartLetter}"`;
+      }
     }
 
-    renderPvPHUD(hudEl, { opponentName, myHp, oppHp, connectionStatus });
+    syncHud();
   });
 
   pvpClient.on('match_end', async (endData) => {
+    pvpTurnTimer?.stop();
+    pvpTurnTimer = null;
     if (rafCanvasId) { cancelAnimationFrame(rafCanvasId); rafCanvasId = null; }
     teardownPvPHUD();
 
@@ -362,6 +457,7 @@ function startPvPMatch(session) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          roomCode,
           winnerUid: pvpClient.uid,
           loserUid: oppUid || 'opponent',
           winnerEloNew: eloCalc.newA,
