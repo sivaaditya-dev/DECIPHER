@@ -565,13 +565,6 @@ if (firebaseConfig && firebaseConfig.apiKey && typeof firebase !== 'undefined') 
   }
 }
 
-// ?? Challenge Token Provider ??????????????????????????????????????????????????
-setTokenProvider(async () => {
-  const user = getCurrentUser();
-  if (!user) return null;
-  try { return await user.getIdToken(); } catch { return null; }
-});
-
 const heroLoginBtn  = document.getElementById('heroLoginBtn');
 const heroGuestBtn  = document.querySelector('[data-view="studioView"].hero-cta-ghost');
 const navProfileBtn = document.getElementById('navProfileBtn');
@@ -584,8 +577,6 @@ initAuth(firebaseAppInstance, (user) => {
     saveBtn.disabled = false;
     clearLibBtn.style.display = 'inline';
     loadLibrary();
-    // Init challenge view for logged-in user
-    initChallenge(user);
     // Hero button becomes "Get Started" → navigates to Studio
     if (heroLoginBtn) {
       heroLoginBtn.textContent = 'Get Started →';
@@ -600,8 +591,6 @@ initAuth(firebaseAppInstance, (user) => {
     saveBtn.disabled = true;
     clearLibBtn.style.display = 'none';
     renderLibraryLoggedOut(libraryGrid);
-    // Clear challenge view for logged-out state
-    initChallenge(null);
     if (heroLoginBtn) {
       heroLoginBtn.textContent = 'Sign In / Sign Up';
       heroLoginBtn.classList.remove('logged-in');

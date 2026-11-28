@@ -29,7 +29,6 @@ export function renderResults(vocabArray, elements, translated = null, langName 
 
   resultsBox.innerHTML = sanitizeHTML(vocabArray.map((item, i) => {
     const t = translatedMap[item.term.toLowerCase()] || null;
-  setTimeout(() => resultsBox && resultsBox.classList.add('visible'), 10);
     const mn = mnemonicMap[item.term.toLowerCase()] || null;
     const hasTranslation = !!t;
     const hasCulturalNote = hasTranslation && t.culturalNote && t.culturalNote.trim();
@@ -95,8 +94,9 @@ export function renderResults(vocabArray, elements, translated = null, langName 
         </div>` : ''}
       </div>` : ''}
     </div>`;
-  }).join('');
+  }).join(''));
 
+  setTimeout(() => resultsBox && resultsBox.classList.add('visible'), 10);
   wordCountBadge.textContent = `(${vocabArray.length})`;
   startQuizBtn.disabled = false;
   startQuizBtn.style.opacity = '1';
