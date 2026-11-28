@@ -14,14 +14,14 @@
   
       <script src="_static/jquery.js?v=5d32c60e"></script>
       <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
-      <script src="_static/documentation_options.js?v=f5c6d9cb"></script>
+      <script src="_static/documentation_options.js?v=51be5dd2"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
       <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
-    <link rel="next" title="Accessibility (a11y) &amp; Keyboard Navigation Guide" href="accessibility.html" />
+    <link rel="next" title="🎖️ Player Profile &amp; Arena Stats" href="profile.html" />
     <link rel="prev" title="Lexicon Coliseum &amp; The Iron Chain" href="coliseum.html" /> 
 </head>
 
@@ -114,6 +114,15 @@
 <li class="toctree-l2"><a class="reference internal" href="#leaderboard-modules-arena-leaderboard-ui-js">Leaderboard (<code class="docutils literal notranslate"><span class="pre">modules/arena/leaderboard-ui.js</span></code>)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#pvp-client-modules-arena-pvp-client-js">PvP Client (<code class="docutils literal notranslate"><span class="pre">modules/arena/pvp-client.js</span></code>)</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#data-model-firestore">Data Model (Firestore)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#turn-timer-modules-arena-pvp-timer-js">Turn Timer (<code class="docutils literal notranslate"><span class="pre">modules/arena/pvp-timer.js</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#srs-arsenal-in-pvp">SRS Arsenal in PvP</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#performance-hardening-week-3">Performance &amp; Hardening (Week 3)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="profile.html">🎖️ Player Profile &amp; Arena Stats</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="profile.html#overview">Overview</a></li>
+<li class="toctree-l2"><a class="reference internal" href="profile.html#api-endpoint">API Endpoint</a></li>
+<li class="toctree-l2"><a class="reference internal" href="profile.html#tier-progress-calculation">Tier Progress Calculation</a></li>
 </ul>
 </li>
 </ul>
@@ -474,6 +483,9 @@ and Firebase Firestore persistence.</p>
 <li><p><a class="reference internal" href="#leaderboard-modules-arena-leaderboard-ui-js" id="id9">Leaderboard (<code class="docutils literal notranslate"><span class="pre">modules/arena/leaderboard-ui.js</span></code>)</a></p></li>
 <li><p><a class="reference internal" href="#pvp-client-modules-arena-pvp-client-js" id="id10">PvP Client (<code class="docutils literal notranslate"><span class="pre">modules/arena/pvp-client.js</span></code>)</a></p></li>
 <li><p><a class="reference internal" href="#data-model-firestore" id="id11">Data Model (Firestore)</a></p></li>
+<li><p><a class="reference internal" href="#turn-timer-modules-arena-pvp-timer-js" id="id12">Turn Timer (<code class="docutils literal notranslate"><span class="pre">modules/arena/pvp-timer.js</span></code>)</a></p></li>
+<li><p><a class="reference internal" href="#srs-arsenal-in-pvp" id="id13">SRS Arsenal in PvP</a></p></li>
+<li><p><a class="reference internal" href="#performance-hardening-week-3" id="id14">Performance &amp; Hardening (Week 3)</a></p></li>
 </ul>
 </nav>
 <p>—</p>
@@ -534,7 +546,11 @@ pvp-ui.js                     server.js                    pvp-ui.js
 <td><p><code class="docutils literal notranslate"><span class="pre">{</span> <span class="pre">ts</span> <span class="pre">}</span></code></p></td>
 <td><p>Sent every 25 s to keep the SSE connection alive.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">error</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">timer</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">{</span> <span class="pre">remaining,</span> <span class="pre">secondsLeft,</span> <span class="pre">pct,</span> <span class="pre">active,</span> <span class="pre">expired</span> <span class="pre">}</span></code></p></td>
+<td><p>Broadcast each second during an active 45-second PvP turn and upon expiry.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">error</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">{</span> <span class="pre">reason</span> <span class="pre">}</span></code></p></td>
 <td><p>Sent on room expiry or server-side error.</p></td>
 </tr>
@@ -593,9 +609,21 @@ if immediately paired, or <code class="docutils literal notranslate"><span class
 <td><p>Fetch top 50 PvP Elo rankings from Firestore.</p></td>
 </tr>
 <tr class="row-even"><td><p>POST</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/api/arena/room/:code/timer/start</span></code></p></td>
+<td><p>Start or reset the 45-second per-turn timer on the room.</p></td>
+</tr>
+<tr class="row-odd"><td><p>GET</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/api/arena/room/:code/timer/status</span></code></p></td>
+<td><p>Return live remaining milliseconds and active flag for the room turn timer.</p></td>
+</tr>
+<tr class="row-even"><td><p>GET</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/api/arena/profile/:uid</span></code></p></td>
+<td><p>Fetch PvP Elo rating, tier, W/L record, and last 10 matches for a player UID.</p></td>
+</tr>
+<tr class="row-odd"><td><p>POST</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">/api/arena/match/end</span></code></p></td>
-<td><p>Persist final Elo ratings after a match. Body includes winner/loser UIDs
-and new Elo values computed on the client.</p></td>
+<td><p>Persist final Elo ratings and match history after a match. Body includes
+optional <code class="docutils literal notranslate"><span class="pre">roomCode</span></code> for rate-limit cleanup plus winner/loser UIDs and deltas.</p></td>
 </tr>
 </tbody>
 </table>
@@ -773,7 +801,46 @@ triggers a reconnect automatically.</p>
 </div>
 <p>Writes use a <strong>batch commit</strong> (winner + loser in one atomic operation) via
 <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/arena/match/end</span></code> to ensure the leaderboard always reflects
-consistent paired outcomes.</p>
+consistent paired outcomes, alongside a <code class="docutils literal notranslate"><span class="pre">pvp_matches</span></code> summary document
+for match history queries.</p>
+<p>—</p>
+</section>
+<section id="turn-timer-modules-arena-pvp-timer-js">
+<h2><a class="toc-backref" href="#id12" role="doc-backlink">Turn Timer (<code class="docutils literal notranslate"><span class="pre">modules/arena/pvp-timer.js</span></code>)</a><a class="headerlink" href="#turn-timer-modules-arena-pvp-timer-js" title="Link to this heading"></a></h2>
+<p>Each PvP turn uses a <strong>45-second</strong> countdown timer synchronized between client
+(<code class="docutils literal notranslate"><span class="pre">createTurnTimer</span></code>) and server (<code class="docutils literal notranslate"><span class="pre">_startRoomTurnTimer</span></code>):</p>
+<ul class="simple">
+<li><p>On match start, both clients begin counting down from 45 s while receiving
+authoritative 1 s <code class="docutils literal notranslate"><span class="pre">timer</span></code> SSE ticks from the server.</p></li>
+<li><p>When a valid word is submitted via <code class="docutils literal notranslate"><span class="pre">POST</span> <span class="pre">/api/arena/room/:code/action</span></code>,
+the server resets the 45 s timer for the opponent’s turn.</p></li>
+<li><p>If the timer reaches zero before a valid word is played, a <strong>5 HP fumble
+penalty</strong> is applied to the timed-out player and broadcast via <code class="docutils literal notranslate"><span class="pre">game_state</span></code>;
+the input temporarily locks and resets once the chain continues.</p></li>
+</ul>
+<p>—</p>
+</section>
+<section id="srs-arsenal-in-pvp">
+<h2><a class="toc-backref" href="#id13" role="doc-backlink">SRS Arsenal in PvP</a><a class="headerlink" href="#srs-arsenal-in-pvp" title="Link to this heading"></a></h2>
+<p>Words matching due Spaced Repetition cards in the player’s SM-2 deck flag
+<code class="docutils literal notranslate"><span class="pre">isSRSdue:</span> <span class="pre">true</span></code> in <code class="docutils literal notranslate"><span class="pre">PvPClient.sendAction()</span></code>:</p>
+<ul class="simple">
+<li><p>Server-side action scoring applies a <strong>1.35× damage &amp; pull weight multiplier</strong>
+(capped safely within anti-cheat bounds).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">MAX_SRS_CLAIMS_PER_MATCH</span> <span class="pre">=</span> <span class="pre">20</span></code> prevents fraudulent claiming on every word.</p></li>
+</ul>
+<p>—</p>
+</section>
+<section id="performance-hardening-week-3">
+<h2><a class="toc-backref" href="#id14" role="doc-backlink">Performance &amp; Hardening (Week 3)</a><a class="headerlink" href="#performance-hardening-week-3" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Stale Room GC</strong>: <code class="docutils literal notranslate"><span class="pre">startRoomGC()</span></code> sweeps every 5 minutes and evicts
+non-active rooms older than 30 minutes (<code class="docutils literal notranslate"><span class="pre">ROOM_STALE_AFTER_MS</span></code>).</p></li>
+<li><p><strong>Rate Map Cleanup</strong>: <code class="docutils literal notranslate"><span class="pre">_clearArenaRateState(roomCode)</span></code> removes per-room
+timestamps and SRS claim counters immediately upon <code class="docutils literal notranslate"><span class="pre">match_end</span></code>.</p></li>
+<li><p><strong>SSE Connection Guard</strong>: <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">/api/arena/room/:code/stream</span></code> caps
+concurrent streams at 2 distinct player UIDs per room (<code class="docutils literal notranslate"><span class="pre">429</span> <span class="pre">Too</span> <span class="pre">Many</span> <span class="pre">Connections</span></code>).</p></li>
+</ul>
 </section>
 </section>
 
@@ -782,7 +849,7 @@ consistent paired outcomes.</p>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
         <a href="coliseum.html" class="btn btn-neutral float-left" title="Lexicon Coliseum &amp; The Iron Chain" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="accessibility.html" class="btn btn-neutral float-right" title="Accessibility (a11y) &amp; Keyboard Navigation Guide" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="profile.html" class="btn btn-neutral float-right" title="🎖️ Player Profile &amp; Arena Stats" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>

@@ -45,6 +45,7 @@ Decipher is a full-stack AI-powered vocabulary learning web application. It comb
    :caption: 🌐 Real-Time PvP Arena
 
    pvp
+   profile
 
 .. toctree::
    :maxdepth: 2

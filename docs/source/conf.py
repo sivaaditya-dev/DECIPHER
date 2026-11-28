@@ -7,7 +7,7 @@
 project = 'Decipher'
 copyright = '2026, Siva Aditya'
 author = 'Siva Aditya'
-release = '1.3.0-alpha.2'
+release = '1.3.0-alpha.3'
 version = '1.3'
 
 # -- General configuration ---------------------------------------------------
