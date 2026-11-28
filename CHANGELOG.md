@@ -5,6 +5,40 @@ Format adheres to [Keep a Changelog](https://keepachangelog.com) and adheres to 
 
 ---
 
+## [1.3.0-alpha.3] — 2026-11-29 — Lexicon Coliseum: Week 3 Turn Timer, Profile & Hardening
+
+Week 3 of the Coliseum sprint adds a synchronized **45-second PvP turn timer**,
+carries the **SRS due-card Arsenal bonus** into live PvP matches, introduces
+a dedicated **Player Profile & Arena Stats** view, hardens server memory
+lifecycles, and makes the entire Coliseum responsive on mobile devices.
+
+### 🌟 Key Feature Highlights
+
+#### 1. ⏱️ Synchronized 45-Second PvP Turn Timer (Nov 22, Nov 24, Nov 27)
+- Reusable countdown timer module emitting `tick` and `expire` events with leak-free cleanup (`modules/arena/pvp-timer.js`), backed by **20 deterministic fake-timer unit tests** (`tests/arena-timer.test.js`).
+- Authoritative server-side turn clock via `POST /api/arena/room/:code/timer/start` and `GET /api/arena/room/:code/timer/status`, broadcasting live 1-second `timer` SSE frames (`server.js`).
+- Animated turn timer bar in the PvP HUD (`modules/arena/pvp-ui.js`, `styles.css`) and automatic **5 HP fumble penalty** + input lock on turn expiration (`modules/arena/coliseum-ui.js`).
+
+#### 2. ⭐ SRS Arsenal Bonus & Anti-Cheat Claim Cap in PvP (Nov 23)
+- `PvPClient.sendAction()` transmits `isSRSdue` flags when deploying due SM-2 deck words (`modules/arena/pvp-client.js`, `modules/arena/coliseum-ui.js`).
+- Server applies the **1.35× damage and pull-weight multiplier** (`SRS_BONUS_MULTIPLIER`) while enforcing `MAX_SRS_CLAIMS_PER_MATCH = 20` (`modules/arena/anti-cheat.js`, `server.js`).
+
+#### 3. 🎖️ Player Profile & Arena Match History (Nov 23, Nov 24)
+- Pure HTML builder and async loader displaying Elo rating card, tier progress bar, Win/Loss/Draw record, and last 10 PvP matches (`modules/arena/profile-ui.js`).
+- `GET /api/arena/profile/:uid` endpoint querying Firestore `pvp_ratings` and `pvp_matches` with graceful fallback when offline (`server.js`).
+- Mounted in both Coliseum's **🎖️ My Stats** tab (`coliseum-ui.js`) and the global Profile view (`modules/profile.js`, `index.html`).
+
+#### 4. 🚀 Performance & Memory Hardening (Nov 25)
+- Periodic stale-room garbage collection (`startRoomGC`, `stopRoomGC`, `getRoomCount`) evicting idle non-active rooms after 30 minutes (`modules/arena/matchmaking.js`), verified by **15 fake-timer GC unit tests** (`tests/arena-gc.test.js`).
+- Immediate `pvpRateMap` and `pvpSrsClaims` cleanup via `_clearArenaRateState()` upon match completion (`server.js`).
+- Hard per-room SSE connection limit (`MAX_SSE_PER_ROOM = 2`) returning HTTP `429` for excess streams (`server.js`).
+
+#### 5. 📱 Mobile-First Coliseum & Documentation (Nov 26–29)
+- Full `@media (max-width: 768px)` responsive layout covering Coliseum tabs, Lobby cards, stacked PvP HUD, Leaderboard ellipsis truncation, and 44px touch targets (`styles.css`).
+- New Sphinx **Profile & Stats** chapter (`docs/source/profile.rst`), updated PvP documentation (`docs/source/pvp.rst`), clean HTML rebuild, and **435 passing tests** across 21 suites.
+
+---
+
 ## [1.3.0-alpha.2] — 2026-11-21 — Lexicon Coliseum: Week 2 PvP Networking & Elo
 
 Week 2 of the Coliseum sprint adds a complete real-time **Player vs Player** layer
