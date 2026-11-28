@@ -30,10 +30,11 @@ jobs:
       - name: Validate syntax
         run: |
           node --check server.js
-          node -e "const fs = require('fs'), cp = require('child_process'); ['modules', 'api'].forEach(d => { if (fs.existsSync(d)) fs.readdirSync(d).filter(f => f.endsWith('.js')).forEach(f => cp.execSync('node --check ' + d + '/' + f, { stdio: 'inherit' })); });"
+          node -e "const fs = require('fs'), path = require('path'), cp = require('child_process'); if (fs.existsSync('api')) fs.readdirSync('api').filter(f => f.endsWith('.js')).forEach(f => cp.execSync('node --check ' + path.join('api', f), { stdio: 'inherit' }));"
+          node --experimental-vm-modules -e "const fs = require('fs'), path = require('path'), vm = require('vm'); function checkDir(d){ for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) checkDir(p); else if (e.name.endsWith('.js')) new vm.SourceTextModule(fs.readFileSync(p, 'utf8'), { identifier: p }); } } if (fs.existsSync('modules')) checkDir('modules'); if (fs.existsSync('main.js')) new vm.SourceTextModule(fs.readFileSync('main.js', 'utf8'), { identifier: 'main.js' });"
 
       - name: Run unit & integration tests
-        run: npm test -- --testPathIgnorePatterns="api\.test\.js|e2e\.spec\.js"
+        run: npm test -- --testPathIgnorePatterns="api\.test\.js|e2e\.spec\.js" --forceExit
 
   security-audit:
     name: Security Audit
