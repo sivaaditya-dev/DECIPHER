@@ -22,6 +22,7 @@ import { renderLeaderboard } from './leaderboard-ui.js';
 import { renderProfilePage } from './profile-ui.js';
 import { createTurnTimer, TURN_DURATION_MS } from './pvp-timer.js';
 import { calculateElo, getTier, DEFAULT_ELO } from './elo.js';
+import { getWordsForTiers } from './cefr-bank.js';
 
 // ── State ──────────────────────────────────────────────────────────────────
 let engine        = null;
@@ -633,8 +634,6 @@ function startMatch(botId) {
  * @returns {Array}
  */
 function buildArsenal(botId) {
-  const bot = BOT_ARCHETYPES[botId];
-  const { getWordsForTiers } = require('./cefr-bank.js'); // dynamic require for lazy load
   const pool = getWordsForTiers(['B2', 'C1', 'C2']); // Arsenal always draws from high tiers
 
   // Inject due SRS cards first (up to 3)

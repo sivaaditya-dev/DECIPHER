@@ -93,17 +93,23 @@ export class BotController {
 
   /** Picks the next unused word from the pool, looping if exhausted. */
   _nextWord() {
-    for (const entry of this._wordPool) {
-      if (!this._usedWords.has(entry.word)) {
-        // Apply miss rate — bot "fumbles" and picks another
+    const unused = this._wordPool.filter(entry => !this._usedWords.has(entry.word));
+    if (unused.length > 0) {
+      for (const entry of unused) {
+        // Apply miss rate — bot "fumbles" and skips to the next candidate
         if (Math.random() < this._archetype.missRate) continue;
         this._usedWords.add(entry.word);
         return entry.word;
       }
+      // Guarantee an unused word is still selected before resetting the pool
+      this._usedWords.add(unused[0].word);
+      return unused[0].word;
     }
     // All words used — reset pool and pick fresh
     this._usedWords.clear();
-    return this._wordPool[0]?.word || 'word';
+    const fallback = this._wordPool[0]?.word || 'word';
+    this._usedWords.add(fallback);
+    return fallback;
   }
 
   /**
